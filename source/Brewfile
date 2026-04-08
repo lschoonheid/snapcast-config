@@ -1,0 +1,3 @@
+brew "sox"
+brew "snapcast"
+cask "blackhole-2ch"
