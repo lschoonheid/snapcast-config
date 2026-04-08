@@ -2,8 +2,9 @@ BINARY          = source/snapstream
 C_SRC           = source/snapstream.c
 PLIST_SRC       = source/com.snapcast.snapstream.plist
 PLIST_DEST      = $(HOME)/Library/LaunchAgents/com.snapcast.snapstream.plist
-SNAPSERVER_CONF = $(PWD)/source/snapserver.conf
-CFLAGS          = -O2 -Wall -DSNAPSERVER_CONF=\"$(SNAPSERVER_CONF)\"
+SNAPSERVER_CONF      = $(PWD)/source/snapserver.conf
+CHANNEL_NAME_FILE    = $(PWD)/source/snapcast_channel_name
+CFLAGS               = -O2 -Wall -DSNAPSERVER_CONF=\"$(SNAPSERVER_CONF)\" -DSNAPCAST_CHANNEL_NAME_FILE=\"$(CHANNEL_NAME_FILE)\"
 FRAMEWORKS      = -framework CoreAudio -framework CoreFoundation
 
 .PHONY: all build install uninstall
