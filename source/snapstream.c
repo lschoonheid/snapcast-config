@@ -74,11 +74,11 @@ static const mode_t FILE_PERMISSIONS = 0644;
 static char watch_device[256] = "BlackHole 2ch";
 
 /* sox audio format parameters — overridable via CLI */
-static int    sox_buffer   = 2048;
-static int    sox_bits     = 32;
-static int    sox_rate     = 48000;
-static int    sox_channels = 2;
-static char   sox_encoding[64] = "signed-integer";
+static int sox_buffer = 2048;
+static int sox_bits = 32;
+static int sox_rate = 48000;
+static int sox_channels = 2;
+static char sox_encoding[64] = "signed-integer";
 
 static void load_watch_device(void) {
   FILE *fp = fopen(SNAPCAST_CHANNEL_NAME_FILE, "r");
@@ -234,16 +234,16 @@ static pid_t spawn_sox(void) {
     close(log_fd);
 
     char buf_buffer[16], buf_bits[8], buf_rate[12], buf_channels[8];
-    snprintf(buf_buffer,   sizeof(buf_buffer),   "%d", sox_buffer);
-    snprintf(buf_bits,     sizeof(buf_bits),     "%d", sox_bits);
-    snprintf(buf_rate,     sizeof(buf_rate),     "%d", sox_rate);
+    snprintf(buf_buffer, sizeof(buf_buffer), "%d", sox_buffer);
+    snprintf(buf_bits, sizeof(buf_bits), "%d", sox_bits);
+    snprintf(buf_rate, sizeof(buf_rate), "%d", sox_rate);
     snprintf(buf_channels, sizeof(buf_channels), "%d", sox_channels);
 
-    char *args[] = {SOX,  "--buffer",  buf_buffer,   "--multi-threaded",
-                    "-t", "coreaudio", watch_device, "-b",
-                    buf_bits, "-r",   buf_rate,      "-L",
-                    "-c", buf_channels, "-e",        sox_encoding,
-                    "-t", "raw",       "-",          NULL};
+    char *args[] = {SOX,      "--buffer",   buf_buffer,   "--multi-threaded",
+                    "-t",     "coreaudio",  watch_device, "-b",
+                    buf_bits, "-r",         buf_rate,     "-L",
+                    "-c",     buf_channels, "-e",         sox_encoding,
+                    "-t",     "raw",        "-",          NULL};
     execv(SOX, args);
 
     // If execv returns, it means it failed
@@ -390,6 +390,20 @@ static void check_restart(CFRunLoopTimerRef timer, void *info) {
 /* ── Single-instance enforcement ─────────────────────────────────────────── */
 
 /*
+ * Run killall -9 with the given process name, waiting for it to finish.
+ * Returns immediately if fork fails; killall's exit code is ignored.
+ */
+static void killall_wait(const char *name) {
+  pid_t pid = fork();
+  if (pid == 0) {
+    execlp("killall", "killall", "-9", name, (char *)NULL);
+    _exit(0);
+  }
+  if (pid > 0)
+    waitpid(pid, NULL, 0);
+}
+
+/*
  * Run pkill with the given flag and pattern, waiting for it to finish.
  * Returns immediately if fork fails; pkill's exit code is ignored.
  */
@@ -409,8 +423,10 @@ static void pkill_wait(const char *flag, const char *pattern) {
  */
 static void kill_existing(void) {
   LOG_V("%s Killing any stale snapserver/sox processes\n", PFX_DIM);
-  pkill_wait("-x", "snapserver");
+  killall_wait("snapserver");
   pkill_wait("-f", "sox.*coreaudio");
+  /* Brief pause to let processes fully exit before we start new ones */
+  usleep(200000);
   LOG_V("%s Done\n", PFX_DIM);
 }
 
