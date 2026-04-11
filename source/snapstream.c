@@ -58,10 +58,10 @@ static int use_color = 0;
 #define SNAPSERVER_CONF "/opt/homebrew/etc/snapserver.conf"
 #endif
 
-/* FIFO pipe that sox writes to and snapserver reads from */
-#define FIFO "/tmp/snapfifo"
+#define SNAPCAST_STREAM_NAME "Macbook"
 #define SOX_LOG "/tmp/sox.log"
 #define SNAPSERVER_LOG "/tmp/snapserver.log"
+#define SNAPSERVER_RUNTIME_CONF "/tmp/snapserver_runtime.conf"
 #define PID_FILE "/tmp/snapstream.pid"
 #define SNAPSERVER "/opt/homebrew/bin/snapserver"
 #define SOX "/opt/homebrew/bin/sox"
@@ -100,6 +100,10 @@ static void load_watch_device(void) {
 /* PIDs of the child processes so we can stop them later */
 static pid_t sox_pid = -1;
 static pid_t snapserver_pid = -1;
+
+/* Anonymous pipe connecting sox (write end) to snapserver (read end) */
+static int pipe_read_fd = -1;
+static int pipe_write_fd = -1;
 
 static volatile sig_atomic_t streaming = 0;
 static volatile sig_atomic_t restart_needed = 0;
@@ -143,23 +147,8 @@ static char *get_output_device_name(void) {
 
 /* ── Stream management ───────────────────────────────────────────────────── */
 
-/*
- * Create the FIFO and truncate log files before each stream start.
- * Truncating keeps /tmp logs from growing unboundedly across restarts.
- */
-static void ensure_files(void) {
-  struct stat st;
-
-  /* mkfifo creates a named pipe — sox writes to it, snapserver reads from it
-   */
-  if (stat(FIFO, &st) != 0) {
-    mkfifo(FIFO, FILE_PERMISSIONS);
-    LOG_V("%s Created FIFO: %s\n", PFX_DIM, FIFO);
-  } else {
-    LOG_V("%s FIFO already exists: %s\n", PFX_DIM, FIFO);
-  }
-
-  /* Truncate logs so each session starts fresh */
+/* Truncate log files before each stream start to keep /tmp from growing. */
+static void truncate_logs(void) {
   int fd;
   fd = open(SOX_LOG, O_CREAT | O_WRONLY | O_TRUNC, FILE_PERMISSIONS);
   if (fd >= 0)
@@ -171,12 +160,54 @@ static void ensure_files(void) {
 }
 
 /*
- * Fork and exec snapserver as a child process.
- * Redirects its stdout and stderr to the snapserver log file.
- * Returns the child PID.
+ * Write a runtime snapserver conf to SNAPSERVER_RUNTIME_CONF.
+ * Copies SNAPSERVER_CONF line-by-line, injecting the pipe source URI
+ * immediately after the [stream] header so it appears alongside librespot.
+ * snapserver doesn't support a --stream CLI flag, so we must write the fd
+ * path (which is only known after pipe()) into the conf at startup.
+ */
+static void write_runtime_conf(void) {
+  char pipe_line[512];
+  snprintf(pipe_line, sizeof(pipe_line),
+           "source = pipe:///dev/fd/%d?name=%s&sampleformat=%d:%d:%d&codec=pcm&buffer=%d\n",
+           pipe_read_fd, SNAPCAST_STREAM_NAME, sox_rate, sox_bits, sox_channels,
+           sox_buffer);
+
+  FILE *out = fopen(SNAPSERVER_RUNTIME_CONF, "w");
+  if (!out) { perror("fopen (runtime conf)"); return; }
+
+  FILE *base = fopen(SNAPSERVER_CONF, "r");
+  int injected = 0;
+  if (base) {
+    char line[1024];
+    while (fgets(line, sizeof(line), base)) {
+      fputs(line, out);
+      /* Insert pipe source right after [stream] so it joins the section */
+      if (!injected && strncmp(line, "[stream]", 8) == 0) {
+        fputs(pipe_line, out);
+        injected = 1;
+      }
+    }
+    fclose(base);
+  }
+  if (!injected) {
+    /* Base conf had no [stream] section — prepend one */
+    fprintf(out, "[stream]\n%s\n", pipe_line);
+  }
+
+  fclose(out);
+  LOG_V("%s Wrote runtime conf: %s\n", PFX_DIM, SNAPSERVER_RUNTIME_CONF);
+}
+
+/*
+ * Fork and exec snapserver using the runtime conf.
+ * The runtime conf includes the pipe source with the correct /dev/fd/<N> path.
  */
 static pid_t spawn_snapserver(void) {
-  LOG_V("%s Spawning: %s --config %s\n", PFX_DIM, SNAPSERVER, SNAPSERVER_CONF);
+  write_runtime_conf();
+
+  LOG_V("%s Spawning: %s --config %s\n", PFX_DIM, SNAPSERVER,
+        SNAPSERVER_RUNTIME_CONF);
   pid_t pid = fork();
   if (pid < 0) {
     perror("fork (snapserver)");
@@ -186,37 +217,31 @@ static pid_t spawn_snapserver(void) {
   if (pid == 0) {
     setpgid(0, 0); /* own process group so killpg also covers librespot */
 
-    /* redirect output to log, then exec snapserver */
+    /* Close the write end — snapserver must not hold it or EOF never arrives */
+    close(pipe_write_fd);
+
     int fd =
         open(SNAPSERVER_LOG, O_WRONLY | O_APPEND | O_CREAT, FILE_PERMISSIONS);
     dup2(fd, STDOUT_FILENO);
     dup2(fd, STDERR_FILENO);
     close(fd);
 
-    // Log the exec attempt before executing, and log if exec fails
-    LOG_V("%s Executing snapserver: %s --config %s\n", PFX_DIM, SNAPSERVER,
-          SNAPSERVER_CONF);
-    char *args[] = {SNAPSERVER, "--config", SNAPSERVER_CONF, NULL};
+    char *args[] = {SNAPSERVER, "--config", SNAPSERVER_RUNTIME_CONF, NULL};
     execv(SNAPSERVER, args);
 
-    // If execv returns, it means it failed
     perror("execv (snapserver)");
-    LOG_V("%s Failed to exec snapserver: %s\n", PFX_WARN, SNAPSERVER);
-    _exit(1); /* only reached if execv fails */
+    _exit(1);
   }
   return pid;
 }
 
 /*
  * Fork and exec sox as a child process.
- * sox captures audio from BlackHole 2ch and writes raw PCM to the FIFO.
- * snapserver reads from the FIFO and streams it to Snapcast clients.
- *
- * Opening the FIFO for writing blocks until snapserver opens it for reading —
- * this naturally synchronises the two processes.
+ * sox captures audio from the CoreAudio device and writes raw PCM to the
+ * write end of the anonymous pipe, which snapserver reads on the other end.
  */
 static pid_t spawn_sox(void) {
-  LOG_V("%s Spawning: %s -> %s (device: \"%s\")\n", PFX_DIM, SOX, FIFO,
+  LOG_V("%s Spawning: %s -> pipe (device: \"%s\")\n", PFX_DIM, SOX,
         watch_device);
   pid_t pid = fork();
   if (pid < 0) {
@@ -224,10 +249,10 @@ static pid_t spawn_sox(void) {
     return -1;
   }
   if (pid == 0) {
-    /* Open FIFO for writing — blocks until snapserver opens the read end */
-    int fifo_fd = open(FIFO, O_WRONLY); /* blocks until snapserver is ready */
-    dup2(fifo_fd, STDOUT_FILENO);
-    close(fifo_fd);
+    /* Close the read end — sox only needs to write */
+    close(pipe_read_fd);
+    dup2(pipe_write_fd, STDOUT_FILENO);
+    close(pipe_write_fd);
 
     int log_fd = open(SOX_LOG, O_WRONLY | O_APPEND | O_CREAT, FILE_PERMISSIONS);
     dup2(log_fd, STDERR_FILENO);
@@ -261,9 +286,22 @@ static void start_stream(void) {
     LOG_V("%s Stream already running, skipping start\n", PFX_DIM);
     return;
   }
-  ensure_files();
+  int fds[2];
+  if (pipe(fds) < 0) {
+    perror("pipe");
+    return;
+  }
+  pipe_read_fd = fds[0];
+  pipe_write_fd = fds[1];
+
+  truncate_logs();
   snapserver_pid = spawn_snapserver();
   sox_pid = spawn_sox();
+
+  /* Parent no longer needs either end — only the children do */
+  close(pipe_read_fd);  pipe_read_fd = -1;
+  close(pipe_write_fd); pipe_write_fd = -1;
+
   streaming = 1;
   restart_needed = 0;
   printf("%s %sStream started%s (sox=%d, snapserver=%d)\n", PFX_SNAP, CLR_GREEN,
@@ -275,6 +313,11 @@ static void start_stream(void) {
 static void stop_stream(void) {
   streaming = 0;
   restart_needed = 0;
+
+  /* Close any pipe fds still open in the parent (edge case: stop before both children forked) */
+  if (pipe_read_fd >= 0)  { close(pipe_read_fd);  pipe_read_fd = -1; }
+  if (pipe_write_fd >= 0) { close(pipe_write_fd); pipe_write_fd = -1; }
+
   if (sox_pid <= 0 && snapserver_pid <= 0)
     return;
 
