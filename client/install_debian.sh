@@ -2,7 +2,6 @@ set -eo pipefail
 
 if command -v snapclient &>/dev/null; then
     echo "Snapclient is already installed, skipping."
-    exit 0
 else
     # Install snapclient on Debian-based systems (e.g. Raspberry Pi OS)
     sudo apt-get update && sudo apt-get install -y curl git
@@ -12,7 +11,6 @@ else
 fi
 
 # move the config file to the correct location
-sudo mkdir -p /etc/snapclient
 sudo cp $(dirname "$0")/conf/snapclient /etc/default/snapclient
 
 # restart the snapclient service to apply the new configuration

@@ -2,7 +2,6 @@ set -eo pipefail
 
 if command -v snapserver &>/dev/null; then
     echo "Snapclient is already installed, skipping."
-    exit 0
 else
     # Install snapserver on Debian-based systems (e.g. Raspberry Pi OS)
     sudo apt-get update && sudo apt-get install -y curl git
