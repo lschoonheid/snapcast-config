@@ -12,6 +12,8 @@ fi
 
 # move the config file to the correct location
 sudo cp $(dirname "$0")/conf/snapclient /etc/default/snapclient
+echo "Copied $(dirname "$0")/conf/snapclient to /etc/default/snapclient"
+
 
 # restart the snapclient service to apply the new configuration
 sudo systemctl restart snapclient
