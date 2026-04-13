@@ -12,8 +12,8 @@ fi
 
 # move the config file to the correct location
 sudo mkdir -p /etc/snapserver
-sudo cp $(dirname "$0")/conf/snapserver.conf /etc/default/snapserver
-echo "Copied $(dirname "$0")/conf/snapserver.conf to /etc/default/snapserver"
+sudo cp $(dirname "$0")/conf/snapserver.conf /etc/snapserver.conf
+echo "Copied $(dirname "$0")/conf/snapserver.conf to /etc/snapserver.conf"
 
 # restart the snapserver service to apply the new configuration
 sudo systemctl restart snapserver
