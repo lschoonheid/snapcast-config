@@ -1,0 +1,15 @@
+set -eo pipefail
+
+if [ "$1" == "low_latency" ]; then
+    sudo cp $(dirname "$0")/conf/snapserver_low_latency.conf /etc/snapserver.conf
+    echo "Switched to low latency configuration"
+elif [ "$1" == "stable_sync" ]; then
+    sudo cp $(dirname "$0")/conf/snapserver_stable_sync.conf /etc/snapserver.conf
+    echo "Switched to stable sync configuration"
+else
+    echo "Usage: $0 {low_latency|stable_sync}"
+    exit 1
+fi
+
+# restart the snapserver service to apply the new configuration
+sudo systemctl restart snapserver
