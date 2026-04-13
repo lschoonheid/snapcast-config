@@ -4,4 +4,6 @@ START_SNAPCLIENT=true
 # Additional command line options that will be passed to snapclient
 # note that user/group should be configured in the init.d script or the systemd unit file
 # For a list of available options, invoke "snapclient --help"
-SNAPCLIENT_OPTS="--soundcard plughw:CARD=Adapter,DEV=0 tcp://MacBook-Pro.local:1704"
+SNAPCLIENT_OPTS="--soundcard plughw:CARD=Adapter,DEV=0  --player alsa:buffer_time=10000 "
+
+# snapclient --soundcard plughw:CARD=Adapter,DEV=0 --player alsa:buffer_time=10000
