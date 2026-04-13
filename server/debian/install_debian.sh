@@ -20,3 +20,5 @@ echo "low_latency" > $(dirname "$0")/latency_mode
 
 # restart the snapserver service to apply the new configuration
 sudo systemctl restart snapserver
+
+chmod +x $(dirname "$0")/switch_buffer.sh
