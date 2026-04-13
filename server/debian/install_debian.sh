@@ -15,5 +15,8 @@ sudo mkdir -p /etc/snapserver
 sudo cp $(dirname "$0")/conf/snapserver_low_latency.conf /etc/snapserver.conf
 echo "Copied $(dirname "$0")/conf/snapserver_low_latency.conf to /etc/snapserver.conf"
 
+# Add log latency mode to file
+echo "low_latency" > $(dirname "$0")/latency_mode
+
 # restart the snapserver service to apply the new configuration
 sudo systemctl restart snapserver
