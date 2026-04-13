@@ -1,4 +1,4 @@
-BINARY          = snapstream
+BINARY          = snapstream.out
 C_SRC           = snapstream.c
 PLIST_SRC       = com.snapcast.snapstream.plist
 PLIST_DEST      = $(HOME)/Library/LaunchAgents/com.snapcast.snapstream.plist

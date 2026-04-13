@@ -1,0 +1,19 @@
+set -eo pipefail
+
+if command -v snapserver &>/dev/null; then
+    echo "Snapclient is already installed, skipping."
+    exit 0
+else
+    # Install snapserver on Debian-based systems (e.g. Raspberry Pi OS)
+    sudo apt-get update && sudo apt-get install -y curl git
+    wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb
+    sudo apt install -y ./snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb 
+    rm snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb # Remove the downloaded .deb file
+fi
+
+# move the config file to the correct location
+sudo mkdir -p /etc/snapserver
+sudo cp $(dirname "$0")/conf/snapserver.conf /etc/default/snapserver
+
+# restart the snapserver service to apply the new configuration
+sudo systemctl restart snapserver

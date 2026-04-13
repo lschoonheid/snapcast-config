@@ -1,1 +1,2 @@
-source/snapstream
+server/*/snapstream
+snapstream.out

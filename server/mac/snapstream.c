@@ -74,7 +74,7 @@ static const mode_t FILE_PERMISSIONS = 0644;
 static char watch_device[256] = "BlackHole 2ch";
 
 /* sox audio format parameters — overridable via CLI */
-static int sox_buffer = 2048;
+static int sox_buffer = 1024;
 static int sox_bits = 32;
 static int sox_rate = 48000;
 static int sox_channels = 2;
