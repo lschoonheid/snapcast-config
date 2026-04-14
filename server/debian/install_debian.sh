@@ -21,4 +21,7 @@ echo "low_latency" > $(dirname "$0")/latency_mode
 # restart the snapserver service to apply the new configuration
 sudo systemctl restart snapserver
 
+# Add permissions
 chmod +x $(dirname "$0")/switch_buffer.sh
+sudo mkdir -p /var/cache/librespot
+sudo chown snapserver:snapserver /var/cache/librespot
