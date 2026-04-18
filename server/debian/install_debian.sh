@@ -40,7 +40,7 @@ else
     cd shairport-sync
     autoreconf -fi # about 1.5 minutes on a Raspberry Pi B
     ./configure --sysconfdir=/etc --with-alsa \
-        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2
+        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe
     make # just over 7 minutes on a Raspberry Pi B
     sudo make install
     cd .. && rm -rf shairport-sync # Remove the cloned repository after installation
@@ -50,6 +50,10 @@ fi
 sudo mkdir -p /etc/snapserver
 sudo cp $(dirname "$0")/conf/snapserver_low_latency.conf /etc/snapserver.conf
 echo "Copied $(dirname "$0")/conf/snapserver_low_latency.conf to /etc/snapserver.conf"
+
+sudo mkdir -p /etc/shairport-sync
+sudo cp $(dirname "$0")/conf/shairport-sync.conf /etc/shairport-sync.conf
+echo "Copied $(dirname "$0")/conf/shairport-sync.conf  to /etc/shairport-sync.conf"
 
 # Add log latency mode to file
 echo "low_latency" > $(dirname "$0")/latency_mode
