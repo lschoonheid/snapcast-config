@@ -40,7 +40,7 @@ else
     cd shairport-sync
     autoreconf -fi # about 1.5 minutes on a Raspberry Pi B
     ./configure --sysconfdir=/etc --with-alsa \
-        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe
+        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe --with-metadata
     make # just over 7 minutes on a Raspberry Pi B
     sudo make install
     cd .. && rm -rf shairport-sync # Remove the cloned repository after installation
