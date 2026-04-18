@@ -10,10 +10,10 @@ else
     rm snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb # Remove the downloaded .deb file
 fi
 
-if command -v shairport-sync &>/dev/null; then
-    echo "Shairport Sync is already installed, skipping."
+if command -v nqptp &>/dev/null; then
+    echo "nqptp is already installed, skipping."
 else
-    # Install shairport-sync on Debian-based systems (e.g. Raspberry Pi OS)
+    # Install nqptp on Debian-based systems (e.g. Raspberry Pi OS)
     sudo apt-get update && sudo apt-get install -y build-essential git autoconf automake libtool \
     libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev \
     libplist-dev libsodium-dev uuid-dev libgcrypt-dev xxd libplist-utils \
@@ -34,13 +34,23 @@ else
     sudo systemctl start nqptp
     # Remove the cloned repository after installation
     cd .. && rm -rf nqptp
+fi
 
+if command -v shairport-sync &>/dev/null; then
+    echo "Shairport Sync is already installed, skipping."
+else
+    # Install nqptp on Debian-based systems (e.g. Raspberry Pi OS)
+    sudo apt-get update && sudo apt-get install -y build-essential git autoconf automake libtool \
+    libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev \
+    libplist-dev libsodium-dev uuid-dev libgcrypt-dev xxd libplist-utils \
+    libavutil-dev libavcodec-dev libavformat-dev libexpat1-dev
+    
     # Install shairport-sync
     git clone https://github.com/mikebrady/shairport-sync.git
     cd shairport-sync
     autoreconf -fi # about 1.5 minutes on a Raspberry Pi B
     ./configure --sysconfdir=/etc --with-alsa \
-        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe --with-metadata --with-expat
+        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe --with-metadata --with-expat --with-stdout
     make # just over 7 minutes on a Raspberry Pi B
     sudo make install
     cd .. && rm -rf shairport-sync # Remove the cloned repository after installation
