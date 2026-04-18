@@ -10,6 +10,42 @@ else
     rm snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb # Remove the downloaded .deb file
 fi
 
+if command -v shairport-sync &>/dev/null; then
+    echo "Shairport Sync is already installed, skipping."
+else
+    # Install shairport-sync on Debian-based systems (e.g. Raspberry Pi OS)
+    sudo apt-get update && sudo apt-get install -y build-essential git autoconf automake libtool \
+    libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev \
+    libplist-dev libsodium-dev uuid-dev libgcrypt-dev xxd libplist-utils \
+    libavutil-dev libavcodec-dev libavformat-dev
+
+    # Trixie and onward:
+    sudo apt install --no-install-recommends systemd-dev
+
+    # Install nqptp
+    git clone https://github.com/mikebrady/nqptp.git
+    cd nqptp
+    autoreconf -fi 
+    ./configure --with-systemd-startup
+    make
+    make install
+    sudo systemctl enable nqptp
+
+    sudo systemctl start nqptp
+    # Remove the cloned repository after installation
+    cd .. && rm -rf nqptp
+
+    # Install shairport-sync
+    git clone https://github.com/mikebrady/shairport-sync.git
+    cd shairport-sync
+    autoreconf -fi # about 1.5 minutes on a Raspberry Pi B
+    ./configure --sysconfdir=/etc --with-alsa \
+        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2
+    make # just over 7 minutes on a Raspberry Pi B
+    sudo make install
+    cd .. && rm -rf shairport-sync # Remove the cloned repository after installation
+fi
+
 # move the config file to the correct location
 sudo mkdir -p /etc/snapserver
 sudo cp $(dirname "$0")/conf/snapserver_low_latency.conf /etc/snapserver.conf
@@ -19,6 +55,7 @@ echo "Copied $(dirname "$0")/conf/snapserver_low_latency.conf to /etc/snapserver
 echo "low_latency" > $(dirname "$0")/latency_mode
 
 # restart the snapserver service to apply the new configuration
+sudo systemctl restart nqptp
 sudo systemctl restart snapserver
 
 # Add permissions
