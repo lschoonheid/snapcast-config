@@ -70,6 +70,7 @@ echo "low_latency" > $(dirname "$0")/latency_mode
 
 # restart the snapserver service to apply the new configuration
 sudo systemctl restart nqptp
+sudo systemctl disable shairport-sync # Disable service: keep capability but snapcast will be default method of playback
 sudo systemctl restart snapserver
 
 # Add permissions
