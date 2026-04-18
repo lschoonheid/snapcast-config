@@ -17,7 +17,7 @@ else
     sudo apt-get update && sudo apt-get install -y build-essential git autoconf automake libtool \
     libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev \
     libplist-dev libsodium-dev uuid-dev libgcrypt-dev xxd libplist-utils \
-    libavutil-dev libavcodec-dev libavformat-dev
+    libavutil-dev libavcodec-dev libavformat-dev libexpat1-dev
 
     # Trixie and onward:
     sudo apt install --no-install-recommends systemd-dev
@@ -40,7 +40,7 @@ else
     cd shairport-sync
     autoreconf -fi # about 1.5 minutes on a Raspberry Pi B
     ./configure --sysconfdir=/etc --with-alsa \
-        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe --with-metadata
+        --with-soxr --with-avahi --with-ssl=openssl --with-systemd-startup --with-airplay-2 --with-pipe --with-metadata --with-expat
     make # just over 7 minutes on a Raspberry Pi B
     sudo make install
     cd .. && rm -rf shairport-sync # Remove the cloned repository after installation
