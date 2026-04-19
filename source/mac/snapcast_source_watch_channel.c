@@ -69,7 +69,11 @@ static const mode_t FILE_PERMISSIONS = 0644;
 static char watch_device[256] = "BlackHole 2ch";
 
 /* sox audio format parameters — overridable via CLI */
-static int sox_buffer = 2028;
+// Lower buffer size means TCP connection stability is more important; if tcp
+// server is not reading fast enough nc will block and sox will drop audio
+// frames, causing stuttering. Higher buffer size means more latency but more
+// stability. 1024 ~10 ms
+static int sox_buffer = 4096;
 static int sox_bits = 32;
 static int sox_rate = 44100;
 static int sox_channels = 2;
