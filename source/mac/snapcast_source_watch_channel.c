@@ -60,6 +60,7 @@ static int use_color = 0;
 #define SOX_LOG "/tmp/sox.log"
 #define PID_FILE "/tmp/snapcast_source_watch_channel.pid"
 #define SOX "/opt/homebrew/bin/sox"
+#define SOCAT "/opt/homebrew/bin/socat"
 
 /* Owner read+write, group and others read-only */
 static const mode_t FILE_PERMISSIONS = 0644;
@@ -70,10 +71,10 @@ static char watch_device[256] = "BlackHole 2ch";
 
 /* sox audio format parameters — overridable via CLI */
 // Lower buffer size means TCP connection stability is more important; if tcp
-// server is not reading fast enough nc will block and sox will drop audio
+// server is not reading fast enough socat will block and sox will drop audio
 // frames, causing stuttering. Higher buffer size means more latency but more
 // stability. 1024 ~10 ms
-static int sox_buffer = 4096;
+static int sox_buffer = 1024;
 static int sox_bits = 32;
 static int sox_rate = 44100;
 static int sox_channels = 2;
@@ -180,28 +181,32 @@ static pid_t spawn_sox(void) {
     snprintf(buf_rate, sizeof(buf_rate), "%d", sox_rate);
     snprintf(buf_channels, sizeof(buf_channels), "%d", sox_channels);
 
-    /* Set up a pipe so sox stdout feeds into nc stdin */
+    /* Set up a pipe so sox stdout feeds into socat stdin */
     int pipefd[2];
     if (pipe(pipefd) < 0) {
       perror("pipe");
       _exit(1);
     }
 
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%d", TCP_PORT);
-    char *nc_args[] = {"nc", TCP_IP, port_str, NULL};
+    /* nodelay=1 disables Nagle's algorithm (TCP_NODELAY) so small PCM writes
+     * are sent immediately instead of being coalesced, which plain nc does
+     * not offer and which otherwise adds tens of ms of latency. */
+    char tcp_addr[128];
+    snprintf(tcp_addr, sizeof(tcp_addr), "TCP:%s:%d,nodelay=1", TCP_IP,
+             TCP_PORT);
+    char *socat_args[] = {SOCAT, "-u", "-", tcp_addr, NULL};
 
-    pid_t nc_pid = fork();
-    if (nc_pid < 0) {
-      perror("fork (nc)");
+    pid_t socat_pid = fork();
+    if (socat_pid < 0) {
+      perror("fork (socat)");
       _exit(1);
     }
-    if (nc_pid == 0) {
+    if (socat_pid == 0) {
       dup2(pipefd[0], STDIN_FILENO);
       close(pipefd[0]);
       close(pipefd[1]);
-      execvp("nc", nc_args);
-      perror("execvp (nc)");
+      execv(SOCAT, socat_args);
+      perror("execv (socat)");
       _exit(1);
     }
 
@@ -378,10 +383,10 @@ static void pkill_wait(const char *flag, const char *pattern) {
  * Called once at startup before we take ownership of the stream.
  */
 static void kill_existing(void) {
-  LOG_V("%s Killing any stale sox/nc processes\n", PFX_DIM);
+  LOG_V("%s Killing any stale sox/socat processes\n", PFX_DIM);
   killall_wait("sox");
   pkill_wait("-f", "sox.*coreaudio");
-  pkill_wait("-f", "nc.*" TCP_IP);
+  pkill_wait("-f", "socat.*" TCP_IP);
   /* Brief pause to let processes fully exit before we start new ones */
   usleep(200000);
   LOG_V("%s Done\n", PFX_DIM);
