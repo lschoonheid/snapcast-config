@@ -81,6 +81,12 @@ echo "Copied shairport-sync.conf to /etc/shairport-sync.conf"
 echo "low_latency" > "$SCRIPT_DIR/latency_mode"
 
 chmod +x "$SCRIPT_DIR/switch_buffer.sh"
+
+# --- runtime deps for switch_source.sh ---
+command -v jq &>/dev/null || sudo apt-get install -y jq
+command -v nc &>/dev/null || sudo apt-get install -y netcat-openbsd
+chmod +x "$SCRIPT_DIR/switch_source.sh"
+
 sudo install -d -o snapserver -g snapserver /var/cache/librespot
 
 # --- services ---
