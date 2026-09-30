@@ -62,6 +62,13 @@ static int use_color = 0;
 #define SOX "/opt/homebrew/bin/sox"
 #define SOCAT "/opt/homebrew/bin/socat"
 
+/* If the TCP connection goes silently dead (e.g. VPN drops it without
+ * closing), neither sox nor socat exit on their own, so the SIGCHLD-based
+ * watchdog never fires. socat's -T flag exits the process after this many
+ * seconds of total inactivity, turning a silent stall into a child exit
+ * that the existing watchdog picks up. */
+#define SOCAT_INACTIVITY_TIMEOUT_SECONDS 10
+
 /* Owner read+write, group and others read-only */
 static const mode_t FILE_PERMISSIONS = 0644;
 
@@ -102,6 +109,17 @@ static pid_t sox_pid = -1;
 
 static volatile sig_atomic_t streaming = 0;
 static volatile sig_atomic_t restart_needed = 0;
+
+/* Restart backoff: without this, a child that keeps dying immediately (e.g.
+ * the Pi is unreachable) gets restarted every 100ms by the poll timer,
+ * spamming logs and hammering the network. Backoff grows 1s -> 2s -> ... up
+ * to 10s on each restart that doesn't outlive its own backoff, and resets to
+ * 1s once a restart does outlive it, since that means the problem cleared. */
+#define RESTART_BACKOFF_MIN_SECONDS 1.0
+#define RESTART_BACKOFF_MAX_SECONDS 10.0
+static double restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
+static CFAbsoluteTime stream_started_at = 0;
+static CFAbsoluteTime next_restart_allowed_at = 0;
 
 /* ── CoreAudio helpers ───────────────────────────────────────────────────── */
 
@@ -191,10 +209,16 @@ static pid_t spawn_sox(void) {
     /* nodelay=1 disables Nagle's algorithm (TCP_NODELAY) so small PCM writes
      * are sent immediately instead of being coalesced, which plain nc does
      * not offer and which otherwise adds tens of ms of latency. */
+    /* TCP4 forces IPv4 resolution of the hostname, skipping any IPv6
+     * (AAAA) address mDNS also hands back, which can otherwise stall or
+     * fail on networks without working IPv6 routing to the Pi. */
     char tcp_addr[128];
-    snprintf(tcp_addr, sizeof(tcp_addr), "TCP:%s:%d,nodelay=1", TCP_IP,
+    snprintf(tcp_addr, sizeof(tcp_addr), "TCP4:%s:%d,nodelay=1", TCP_IP,
              TCP_PORT);
-    char *socat_args[] = {SOCAT, "-u", "-", tcp_addr, NULL};
+    char timeout_arg[16];
+    snprintf(timeout_arg, sizeof(timeout_arg), "-T%d",
+             SOCAT_INACTIVITY_TIMEOUT_SECONDS);
+    char *socat_args[] = {SOCAT, "-u", timeout_arg, "-", tcp_addr, NULL};
 
     pid_t socat_pid = fork();
     if (socat_pid < 0) {
@@ -237,9 +261,14 @@ static void start_stream(void) {
     return;
   }
   ensure_files();
-  sox_pid = spawn_sox();
+  /* Arm streaming/restart_needed *before* forking: if sox dies immediately,
+   * SIGCHLD can arrive before spawn_sox() even returns. Setting these first
+   * means handle_sigchld() always sees streaming=1 and never gets its
+   * restart_needed=1 clobbered by a later assignment here. */
   streaming = 1;
   restart_needed = 0;
+  stream_started_at = CFAbsoluteTimeGetCurrent();
+  sox_pid = spawn_sox();
   printf("%s %sStream started%s (sox=%d)\n", PFX_SNAP, CLR_GREEN, CLR_RESET,
          sox_pid);
   fflush(stdout);
@@ -293,6 +322,10 @@ static void on_device_change(void) {
   } else {
     printf("%s Output -> %s%s%s\n", PFX_LOC, CLR_YELLOW, name, CLR_RESET);
     stop_stream();
+    /* A deliberate stop should always start fresh next time, not inherit
+     * backoff accumulated from a prior failure storm. */
+    restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
+    next_restart_allowed_at = 0;
   }
   free(name);
 }
@@ -334,15 +367,35 @@ static void handle_signal(int sig) {
 /* ── Restart watchdog ────────────────────────────────────────────────────── */
 
 /*
- * Called every second by a CFRunLoopTimer.
- * Restarts the stream if a child died unexpectedly.
+ * Called every 0.1 seconds by a CFRunLoopTimer.
+ * Restarts the stream if a child died unexpectedly, gated by a backoff so a
+ * child that keeps dying immediately (e.g. the Pi is unreachable) doesn't
+ * get restarted on every tick.
  * Runs on the run loop (not in the signal handler) so fork/exec are safe.
  */
 static void check_restart(CFRunLoopTimerRef timer, void *info) {
   if (!restart_needed)
     return;
+
+  CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+  if (now < next_restart_allowed_at)
+    return; /* still backing off; restart_needed stays set, retry next tick */
+
   restart_needed = 0;
-  printf("%s Child exited unexpectedly -- restarting\n", PFX_WARN);
+
+  /* If the last attempt outlived its own backoff, the problem cleared --
+   * reset to the minimum. Otherwise it died quickly again -- back off further. */
+  if (now - stream_started_at >= restart_backoff_seconds) {
+    restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
+  } else {
+    restart_backoff_seconds *= 2;
+    if (restart_backoff_seconds > RESTART_BACKOFF_MAX_SECONDS)
+      restart_backoff_seconds = RESTART_BACKOFF_MAX_SECONDS;
+  }
+  next_restart_allowed_at = now + restart_backoff_seconds;
+
+  printf("%s Child exited unexpectedly -- restarting (next backoff %.0fs)\n",
+         PFX_WARN, restart_backoff_seconds);
   fflush(stdout);
   stop_stream();
   start_stream();
