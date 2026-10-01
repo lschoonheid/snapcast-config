@@ -10,11 +10,16 @@
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -60,14 +65,13 @@ static int use_color = 0;
 #define SOX_LOG "/tmp/sox.log"
 #define PID_FILE "/tmp/snapcast_source_watch_channel.pid"
 #define SOX "/opt/homebrew/bin/sox"
-#define SOCAT "/opt/homebrew/bin/socat"
 
 /* If the TCP connection goes silently dead (e.g. VPN drops it without
- * closing), neither sox nor socat exit on their own, so the SIGCHLD-based
- * watchdog never fires. socat's -T flag exits the process after this many
- * seconds of total inactivity, turning a silent stall into a child exit
- * that the existing watchdog picks up. */
-#define SOCAT_INACTIVITY_TIMEOUT_SECONDS 10
+ * closing), a write() to it can block forever, so the relay would never
+ * notice and the SIGCHLD-based watchdog would never fire. SO_SNDTIMEO makes
+ * a stalled write() fail after this many seconds instead of blocking
+ * forever, so the relay can exit and the watchdog picks it up. */
+#define RELAY_SEND_TIMEOUT_SECONDS 10
 
 /* Owner read+write, group and others read-only */
 static const mode_t FILE_PERMISSIONS = 0644;
@@ -78,10 +82,10 @@ static char watch_device[256] = "BlackHole 2ch";
 
 /* sox audio format parameters — overridable via CLI */
 // Lower buffer size means TCP connection stability is more important; if tcp
-// server is not reading fast enough socat will block and sox will drop audio
-// frames, causing stuttering. Higher buffer size means more latency but more
-// stability. 1024 ~10 ms
-static int sox_buffer = 1024;
+// server is not reading fast enough the relay will block and sox will drop
+// audio frames, causing stuttering. Higher buffer size means more latency but
+// more stability. 1024 ~10 ms
+static int sox_buffer = 4096;
 static int sox_bits = 32;
 static int sox_rate = 44100;
 static int sox_channels = 2;
@@ -106,6 +110,7 @@ static void load_watch_device(void) {
 
 /* PIDs of the child processes so we can stop them later */
 static pid_t sox_pid = -1;
+static pid_t relay_pid = -1;
 
 static volatile sig_atomic_t streaming = 0;
 static volatile sig_atomic_t restart_needed = 0;
@@ -118,7 +123,14 @@ static volatile sig_atomic_t restart_needed = 0;
 #define RESTART_BACKOFF_MIN_SECONDS 1.0
 #define RESTART_BACKOFF_MAX_SECONDS 10.0
 static double restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
-static CFAbsoluteTime stream_started_at = 0;
+static time_t stream_started_at = 0;
+/* Set by handle_sigchld() at the moment a child actually dies - distinct
+ * from when check_restart() gets around to processing it, which can be
+ * delayed by the backoff gate below. Comparing against that gated "now"
+ * instead of this would measure how long we waited in backoff, not how
+ * long the child survived, and would spuriously look like every attempt
+ * "outlived" its backoff. */
+static volatile time_t child_died_at = 0;
 static CFAbsoluteTime next_restart_allowed_at = 0;
 
 /* ── CoreAudio helpers ───────────────────────────────────────────────────── */
@@ -175,13 +187,12 @@ static void ensure_files(void) {
 }
 
 /*
- * Fork and exec sox as a child process.
- * sox captures audio from BlackHole 2ch and writes raw PCM to the TCP socket.
- * snapserver reads from the TCP socket and streams it to Snapcast clients.
+ * Fork and exec sox as a child process, writing raw PCM to pipe_write_fd.
+ * sox captures audio from BlackHole 2ch; the relay (spawn_relay) forwards
+ * pipe_read_fd's bytes to the TCP socket that snapserver reads from.
  */
-static pid_t spawn_sox(void) {
-  LOG_V("%s Spawning: %s -> %s:%d  (device: \"%s\")\n", PFX_DIM, SOX, TCP_IP,
-        TCP_PORT, watch_device);
+static pid_t spawn_sox(int pipe_read_fd, int pipe_write_fd) {
+  LOG_V("%s Spawning: %s (device: \"%s\")\n", PFX_DIM, SOX, watch_device);
   pid_t pid = fork();
   if (pid < 0) {
     perror("fork (sox)");
@@ -193,50 +204,15 @@ static pid_t spawn_sox(void) {
     dup2(log_fd, STDERR_FILENO);
     close(log_fd);
 
+    close(pipe_read_fd); /* unused inherited read end */
+    dup2(pipe_write_fd, STDOUT_FILENO);
+    close(pipe_write_fd);
+
     char buf_buffer[16], buf_bits[8], buf_rate[12], buf_channels[8];
     snprintf(buf_buffer, sizeof(buf_buffer), "%d", sox_buffer);
     snprintf(buf_bits, sizeof(buf_bits), "%d", sox_bits);
     snprintf(buf_rate, sizeof(buf_rate), "%d", sox_rate);
     snprintf(buf_channels, sizeof(buf_channels), "%d", sox_channels);
-
-    /* Set up a pipe so sox stdout feeds into socat stdin */
-    int pipefd[2];
-    if (pipe(pipefd) < 0) {
-      perror("pipe");
-      _exit(1);
-    }
-
-    /* nodelay=1 disables Nagle's algorithm (TCP_NODELAY) so small PCM writes
-     * are sent immediately instead of being coalesced, which plain nc does
-     * not offer and which otherwise adds tens of ms of latency. */
-    /* TCP4 forces IPv4 resolution of the hostname, skipping any IPv6
-     * (AAAA) address mDNS also hands back, which can otherwise stall or
-     * fail on networks without working IPv6 routing to the Pi. */
-    char tcp_addr[128];
-    snprintf(tcp_addr, sizeof(tcp_addr), "TCP4:%s:%d,nodelay=1", TCP_IP,
-             TCP_PORT);
-    char timeout_arg[16];
-    snprintf(timeout_arg, sizeof(timeout_arg), "-T%d",
-             SOCAT_INACTIVITY_TIMEOUT_SECONDS);
-    char *socat_args[] = {SOCAT, "-u", timeout_arg, "-", tcp_addr, NULL};
-
-    pid_t socat_pid = fork();
-    if (socat_pid < 0) {
-      perror("fork (socat)");
-      _exit(1);
-    }
-    if (socat_pid == 0) {
-      dup2(pipefd[0], STDIN_FILENO);
-      close(pipefd[0]);
-      close(pipefd[1]);
-      execv(SOCAT, socat_args);
-      perror("execv (socat)");
-      _exit(1);
-    }
-
-    dup2(pipefd[1], STDOUT_FILENO);
-    close(pipefd[0]);
-    close(pipefd[1]);
 
     char *args[] = {SOX,      "--buffer",   buf_buffer,   "--multi-threaded",
                     "-t",     "coreaudio",  watch_device, "-b",
@@ -254,6 +230,113 @@ static pid_t spawn_sox(void) {
   return pid;
 }
 
+/*
+ * Resolves host:port to IPv4 only (skipping any IPv6/AAAA address mDNS also
+ * hands back, which can otherwise stall or fail on networks without working
+ * IPv6 routing to the Pi) and returns a connected, TCP_NODELAY socket, or -1.
+ */
+static int connect_tcp_ipv4(const char *host, int port) {
+  char port_str[8];
+  snprintf(port_str, sizeof(port_str), "%d", port);
+
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+
+  struct addrinfo *res;
+  int gai_err = getaddrinfo(host, port_str, &hints, &res);
+  if (gai_err != 0) {
+    fprintf(stderr, "getaddrinfo(%s): %s\n", host, gai_strerror(gai_err));
+    return -1;
+  }
+
+  int fd = -1;
+  for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+    fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    if (fd < 0)
+      continue;
+    if (connect(fd, rp->ai_addr, rp->ai_addrlen) == 0)
+      break;
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(res);
+
+  if (fd < 0) {
+    perror("connect (relay)");
+    return -1;
+  }
+
+  /* Disables Nagle's algorithm so small PCM writes are sent immediately
+   * instead of being coalesced, which otherwise adds tens of ms of latency. */
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+  struct timeval tv;
+  tv.tv_sec = RELAY_SEND_TIMEOUT_SECONDS;
+  tv.tv_usec = 0;
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+  return fd;
+}
+
+/*
+ * Runs in a forked child that never execv()s, so it keeps running as the
+ * same signed binary as the main watcher - unlike an external socat process,
+ * which macOS's Local Network Privacy silently blocks when a VPN is active,
+ * since socat is unsigned/unentitled and launchd never prompts for it.
+ * Forwards raw PCM from pipe_read_fd to the TCP socket. Exits on any read or
+ * write failure (including a SO_SNDTIMEO timeout on a stalled connection),
+ * which the parent's SIGCHLD handler picks up.
+ */
+static void run_relay(int pipe_read_fd) {
+  int sock_fd = connect_tcp_ipv4(TCP_IP, TCP_PORT);
+  if (sock_fd < 0)
+    _exit(1);
+
+  char buf[65536];
+  for (;;) {
+    ssize_t n = read(pipe_read_fd, buf, sizeof(buf));
+    if (n == 0)
+      _exit(0); /* sox closed its end (exited) - nothing left to relay */
+    if (n < 0) {
+      perror("read (relay<-pipe)");
+      _exit(1);
+    }
+
+    ssize_t written = 0;
+    while (written < n) {
+      ssize_t w = write(sock_fd, buf + written, n - written);
+      if (w < 0) {
+        perror("write (relay->tcp)");
+        _exit(1);
+      }
+      written += w;
+    }
+  }
+}
+
+static pid_t spawn_relay(int pipe_read_fd, int pipe_write_fd) {
+  pid_t pid = fork();
+  if (pid < 0) {
+    perror("fork (relay)");
+    return -1;
+  }
+  if (pid == 0) {
+    close(pipe_write_fd); /* unused inherited write end; without this,
+                             read() in run_relay would never see EOF */
+    /* Reset to default disposition: this child never forks its own
+     * children and shouldn't act on signals meant for the main watcher. */
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    run_relay(pipe_read_fd);
+    _exit(1); /* run_relay always exits itself; unreachable */
+  }
+  return pid;
+}
+
 /* Start snapserver and sox, in that order */
 static void start_stream(void) {
   if (sox_pid > 0) {
@@ -261,16 +344,28 @@ static void start_stream(void) {
     return;
   }
   ensure_files();
-  /* Arm streaming/restart_needed *before* forking: if sox dies immediately,
-   * SIGCHLD can arrive before spawn_sox() even returns. Setting these first
-   * means handle_sigchld() always sees streaming=1 and never gets its
-   * restart_needed=1 clobbered by a later assignment here. */
+
+  int pipefd[2];
+  if (pipe(pipefd) < 0) {
+    perror("pipe");
+    return;
+  }
+
+  /* Arm streaming/restart_needed *before* forking: if a child dies
+   * immediately, SIGCHLD can arrive before spawn_sox()/spawn_relay() even
+   * return. Setting these first means handle_sigchld() always sees
+   * streaming=1 and never gets its restart_needed=1 clobbered by a later
+   * assignment here. */
   streaming = 1;
   restart_needed = 0;
-  stream_started_at = CFAbsoluteTimeGetCurrent();
-  sox_pid = spawn_sox();
-  printf("%s %sStream started%s (sox=%d)\n", PFX_SNAP, CLR_GREEN, CLR_RESET,
-         sox_pid);
+  stream_started_at = time(NULL);
+  relay_pid = spawn_relay(pipefd[0], pipefd[1]);
+  sox_pid = spawn_sox(pipefd[0], pipefd[1]);
+  close(pipefd[0]);
+  close(pipefd[1]);
+
+  printf("%s %sStream started%s (sox=%d, relay=%d)\n", PFX_SNAP, CLR_GREEN,
+         CLR_RESET, sox_pid, relay_pid);
   fflush(stdout);
 }
 
@@ -278,21 +373,31 @@ static void start_stream(void) {
 static void stop_stream(void) {
   streaming = 0;
   restart_needed = 0;
-  if (sox_pid <= 0)
+  if (sox_pid <= 0 && relay_pid <= 0)
     return;
 
   pid_t wait_sox = sox_pid;
+  pid_t wait_relay = relay_pid;
 
   if (sox_pid > 0) {
     LOG_V("%s SIGKILL -> sox (pid=%d)\n", PFX_DIM, sox_pid);
     kill(sox_pid, SIGKILL);
     sox_pid = -1;
   }
+  if (relay_pid > 0) {
+    LOG_V("%s SIGKILL -> relay (pid=%d)\n", PFX_DIM, relay_pid);
+    kill(relay_pid, SIGKILL);
+    relay_pid = -1;
+  }
 
   /* Wait for both to exit before returning so start_stream doesn't race */
   if (wait_sox > 0) {
     waitpid(wait_sox, NULL, 0);
     LOG_V("%s sox exited\n", PFX_DIM);
+  }
+  if (wait_relay > 0) {
+    waitpid(wait_relay, NULL, 0);
+    LOG_V("%s relay exited\n", PFX_DIM);
   }
 
   printf("%s Stream stopped\n", PFX_LOC);
@@ -353,10 +458,14 @@ static void handle_sigchld(int sig) {
   while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
     if (pid == sox_pid)
       sox_pid = -1;
+    if (pid == relay_pid)
+      relay_pid = -1;
   }
   /* Signal the run loop to restart if a child died unexpectedly */
-  if (streaming)
+  if (streaming) {
+    child_died_at = time(NULL);
     restart_needed = 1;
+  }
 }
 
 static void handle_signal(int sig) {
@@ -384,8 +493,13 @@ static void check_restart(CFRunLoopTimerRef timer, void *info) {
   restart_needed = 0;
 
   /* If the last attempt outlived its own backoff, the problem cleared --
-   * reset to the minimum. Otherwise it died quickly again -- back off further. */
-  if (now - stream_started_at >= restart_backoff_seconds) {
+   * reset to the minimum. Otherwise it died quickly again -- back off further.
+   * Uses child_died_at (set at the moment it actually died), not `now`
+   * (which is only read once the backoff gate above has already elapsed) --
+   * otherwise this would measure how long we waited in backoff, not how
+   * long the child survived, and would spuriously look "recovered" every time.
+   */
+  if ((double)(child_died_at - stream_started_at) >= restart_backoff_seconds) {
     restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
   } else {
     restart_backoff_seconds *= 2;
@@ -439,6 +553,8 @@ static void kill_existing(void) {
   LOG_V("%s Killing any stale sox/socat processes\n", PFX_DIM);
   killall_wait("sox");
   pkill_wait("-f", "sox.*coreaudio");
+  /* socat is no longer spawned by this binary, but clean up any leftover
+   * from a previous build that still used it. */
   pkill_wait("-f", "socat.*" TCP_IP);
   /* Brief pause to let processes fully exit before we start new ones */
   usleep(200000);

@@ -1,3 +1,2 @@
 brew "sox"
-brew "socat"
 cask "blackhole-2ch"
