@@ -1,5 +1,6 @@
 BINARY          = snapcast_source_watch_channel.out
-C_SRC           = snapcast_source_watch_channel.c
+C_SRCS          = main.c logging.c config.c coreaudio.c dialog.c stream.c watchdog.c process_utils.c
+H_SRCS          = logging.h config.h coreaudio.h dialog.h stream.h watchdog.h process_utils.h
 PLIST_SRC       = com.snapcast_source.watch_channel.plist
 PLIST_DEST      = $(HOME)/Library/LaunchAgents/com.snapcast_source.watch_channel.plist
 CHANNEL_NAME_FILE    = $(PWD)/snapcast_source_channel_name
@@ -20,8 +21,8 @@ all: build
 
 build: $(BINARY)
 
-$(BINARY): $(C_SRC)
-	$(CC) $(CFLAGS) $< -o $@ $(FRAMEWORKS)
+$(BINARY): $(C_SRCS) $(H_SRCS)
+	$(CC) $(CFLAGS) $(C_SRCS) -o $@ $(FRAMEWORKS)
 
 # Assemble the .app bundle from the already-compiled binary, ad-hoc sign it,
 # and (re-)register it with LaunchServices. Re-run on every `make bundle` so
