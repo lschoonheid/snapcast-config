@@ -1,2 +1,3 @@
 *.out
+source/mac/*.app/
 server/debian/latency_mode

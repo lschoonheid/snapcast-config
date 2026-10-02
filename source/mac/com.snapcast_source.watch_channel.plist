@@ -8,7 +8,10 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>{{BINARY_PATH}}</string>
+        <string>/usr/bin/open</string>
+        <string>-W</string>
+        <string>-n</string>
+        <string>{{APP_BUNDLE_PATH}}</string>
     </array>
 
     <key>RunAtLoad</key>
@@ -17,10 +20,15 @@
     <key>KeepAlive</key>
     <true/>
 
+    <!-- Only catches `open`-layer failures (bundle not found, LaunchServices
+         rejection) that happen before the real binary ever runs. The app's
+         own log is written directly to /tmp/snapcast_source_watch_channel.log
+         via init_logging(), independent of this -- `open` does not pipe the
+         launched app's stdout/stderr back through these. -->
     <key>StandardOutPath</key>
-    <string>/tmp/snapcast_source_watch_channel.log</string>
+    <string>/tmp/snapcast_source_open_wrapper.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/tmp/snapcast_source_watch_channel.log</string>
+    <string>/tmp/snapcast_source_open_wrapper.log</string>
 </dict>
 </plist>
