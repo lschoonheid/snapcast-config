@@ -22,6 +22,13 @@ extern volatile sig_atomic_t restart_needed;
  * (watchdog.c) to measure how long an attempt actually survived. */
 extern time_t stream_started_at;
 
+/* How long socat will sit "connected" but silent before giving up (see
+ * stream.c). watchdog.c's recovery threshold must stay meaningfully larger
+ * than this, or a connection that's actually still dead -- just taking the
+ * full inactivity timeout to die, rather than failing the connect() outright
+ * -- gets misclassified as having "recovered". */
+#define SOCAT_INACTIVITY_TIMEOUT_SECONDS 10
+
 /*
  * Create and truncate log files before each stream start.
  * Truncating keeps /tmp logs from growing unboundedly across restarts.

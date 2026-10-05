@@ -17,6 +17,32 @@
  * to 10s on each restart that doesn't outlive its own backoff, and resets to
  * 1s once a restart does outlive it, since that means the problem cleared. */
 #define RESTART_BACKOFF_MAX_SECONDS 10.0
+
+/* How long a child must survive before we consider the connection healthy
+ * again. Deliberately a FIXED value, not restart_backoff_seconds itself:
+ * backoff starts at just 1 second, and on a network where the failure mode
+ * is slow (e.g. raspberrypi.local can't resolve via mDNS at all on a
+ * different subnet, so every attempt spends a second or more just failing
+ * DNS before dying) every attempt would "survive" that 1s backoff despite
+ * never actually connecting -- perpetually resetting backoff to the
+ * minimum and, worse, zeroing failing_since every time so it can never
+ * accumulate toward AUDIO_FALLBACK_THRESHOLD_SECONDS at all. A fixed,
+ * meaningfully larger bar avoids a slow-to-fail (but still failing)
+ * attempt being mistaken for a healthy one.
+ *
+ * Must stay well above SOCAT_INACTIVITY_TIMEOUT_SECONDS: if the TCP connect
+ * itself succeeds but then goes silent (e.g. routed somewhere that
+ * acknowledges the SYN but never actually reaches the Pi), socat survives
+ * almost exactly that long before dying, every single cycle. A threshold
+ * equal to or below that timeout misreads that still-dead connection as
+ * "recovered" every time, for the same reason a too-short fixed value does
+ * above -- just with a ~10s cycle instead of a ~1s one. (Observed in
+ * production both ways: constant "next backoff 1s" with no growth and the
+ * dialog never triggering -- first off a sub-second mDNS failure, then
+ * again, after raising this value to exactly 10s, off socat's own 10s
+ * inactivity kill.) */
+#define RECOVERY_STABLE_SECONDS (SOCAT_INACTIVITY_TIMEOUT_SECONDS + 10.0)
+
 double restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
 
 /* Set by handle_sigchld() at the moment a child actually dies - distinct
@@ -63,7 +89,7 @@ void check_restart(CFRunLoopTimerRef timer, void *info) {
    * otherwise this would measure how long we waited in backoff, not how
    * long the child survived, and would spuriously look "recovered" every
    * time. */
-  if (child_died_at - stream_started_at >= (time_t)restart_backoff_seconds) {
+  if (child_died_at - stream_started_at >= (time_t)RECOVERY_STABLE_SECONDS) {
     restart_backoff_seconds = RESTART_BACKOFF_MIN_SECONDS;
     failing_since = 0;
   } else {

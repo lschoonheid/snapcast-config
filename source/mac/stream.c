@@ -14,8 +14,8 @@
  * closing), neither sox nor socat exit on their own, so the SIGCHLD-based
  * watchdog never fires. socat's -T flag exits the process after this many
  * seconds of total inactivity, turning a silent stall into a child exit
- * that the existing watchdog picks up. */
-#define SOCAT_INACTIVITY_TIMEOUT_SECONDS 10
+ * that the existing watchdog picks up. Declared in stream.h since
+ * watchdog.c's recovery threshold needs to stay in sync with it. */
 
 /* PIDs of the child processes so we can stop them later */
 pid_t sox_pid = -1;
