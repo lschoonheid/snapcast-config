@@ -30,7 +30,7 @@ if [ -z "${1:-}" ] || [ "$1" = "list" ]; then
             streams: [.result.server.streams[].id],
             groups: [.result.server.groups[] | {
                 id, name, stream_id,
-                clients: [.clients[]? | {id, host: .host.name, name: .config.name}]
+                clients: [.clients[]? | {id, host: .host.name, name: .config.name, connected}]
             }]
         }'
         exit 0
@@ -64,11 +64,14 @@ resolve_group() {
         echo "$gid"
         return
     fi
+    # A hostname/name can match several clients (stale entries from earlier
+    # MACs/reinstalls each keep their own group), so prefer a connected one
     echo "$STATUS" | jq -r --arg t "$target" \
-        '.result.server.groups[] as $g
-         | $g.clients[]?
-         | select(.id == $t or .host.name == $t or .config.name == $t)
-         | $g.id' | head -n1
+        '[.result.server.groups[] as $g
+          | $g.clients[]?
+          | select(.id == $t or .host.name == $t or .config.name == $t)
+          | {gid: $g.id, connected}]
+         | sort_by(.connected | not) | .[0].gid // empty'
 }
 
 if [ -n "$TARGET" ]; then
