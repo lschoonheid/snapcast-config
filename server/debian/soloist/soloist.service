@@ -9,8 +9,10 @@ After=pipewire.service pipewire-pulse.service wireplumber.service
 EnvironmentFile=%h/.config/soloist/env
 # Stay inactive instead of crash-looping until the API key is filled in
 ExecCondition=/bin/sh -c 'test -n "$SOLOIST_API_KEY"'
-# --initial-volume defaults to 40, which would scale every sample; keep it at 100 for bit-exact output
-ExecStart=%h/.local/bin/soloist --device-name "Pipo Lossless" --api-key ${SOLOIST_API_KEY} --pipewire-device snapcast_soloist --initial-volume 100 --cache-size 2048
+# Volume on every start (default 40). Below 100 Soloist scales samples, which the 32-bit
+# sink keeps intact; the 24-bit S/PDIF output only drops detail for 24-bit masters.
+# --ws on localhost lets `soloist ctl now/volume/...` reach the daemon.
+ExecStart=%h/.local/bin/soloist --device-name "Pipo Lossless" --api-key ${SOLOIST_API_KEY} --pipewire-device snapcast_soloist --initial-volume 50 --ws 127.0.0.1:0 --cache-size 2048
 Restart=on-failure
 RestartSec=10
 
