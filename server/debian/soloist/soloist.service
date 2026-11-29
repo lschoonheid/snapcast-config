@@ -1,0 +1,18 @@
+# ~/.config/systemd/user/soloist.service
+[Unit]
+Description=Spotify Soloist (Spotify Connect -> snapserver)
+Wants=pipewire.service pipewire-pulse.service wireplumber.service
+After=pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+# SOLOIST_API_KEY=... from https://developer.spotify.com (keep this file chmod 600)
+EnvironmentFile=%h/.config/soloist/env
+# Stay inactive instead of crash-looping until the API key is filled in
+ExecCondition=/bin/sh -c 'test -n "$SOLOIST_API_KEY"'
+# --initial-volume defaults to 40, which would scale every sample; keep it at 100 for bit-exact output
+ExecStart=%h/.local/bin/soloist --device-name "Pipo Lossless" --api-key ${SOLOIST_API_KEY} --pipewire-device snapcast_soloist --initial-volume 100 --cache-size 2048
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

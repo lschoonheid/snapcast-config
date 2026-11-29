@@ -89,6 +89,28 @@ chmod +x "$SCRIPT_DIR/switch_source.sh"
 
 sudo install -d -o snapserver -g snapserver /var/cache/librespot
 
+# --- soloist (Spotify Connect, lossless) ---
+# User-level: Soloist plays into this user's PipeWire, whose pipe sink feeds snapserver.
+# Updates are handled by soloist-update.timer, so an existing install is left alone.
+if [ -x ~/.local/bin/soloist ]; then
+    echo "Soloist is already installed, skipping."
+else
+    command -v curl &>/dev/null || sudo apt-get install -y curl
+    mkdir -p ~/.config/pipewire/pipewire.conf.d ~/.config/soloist ~/.config/systemd/user
+    cp "$SCRIPT_DIR/soloist/10-clock-44100.conf" "$SCRIPT_DIR/soloist/20-snapcast-soloist-sink.conf" ~/.config/pipewire/pipewire.conf.d/
+    [ -f ~/.config/soloist/env ] || (umask 077 && echo "SOLOIST_API_KEY=" > ~/.config/soloist/env)
+    install -D -m 755 "$SCRIPT_DIR/soloist/soloist-update.sh" ~/.local/bin/soloist-update.sh
+    cp "$SCRIPT_DIR/soloist/soloist.service" "$SCRIPT_DIR/soloist/soloist-update.service" "$SCRIPT_DIR/soloist/soloist-update.timer" ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    ~/.local/bin/soloist-update.sh
+    sudo loginctl enable-linger "$USER"   # keep user services running without a login session
+
+    systemctl --user restart pipewire pipewire-pulse wireplumber
+    systemctl --user enable --now soloist-update.timer
+    systemctl --user enable soloist.service
+    systemctl --user restart soloist.service   # stays inactive until SOLOIST_API_KEY is set in ~/.config/soloist/env
+fi
+
 # --- services ---
 sudo systemctl restart nqptp
 sudo systemctl disable --now shairport-sync   # snapserver launches its own instance

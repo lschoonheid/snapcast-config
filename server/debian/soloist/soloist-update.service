@@ -1,0 +1,9 @@
+# ~/.config/systemd/user/soloist-update.service
+[Unit]
+Description=Update Spotify Soloist to the latest build
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/soloist-update.sh

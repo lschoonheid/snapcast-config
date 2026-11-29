@@ -1,0 +1,12 @@
+# ~/.config/systemd/user/soloist-update.timer
+# Weekly, at night, well within the 90-day build expiry; restarts Soloist only if a new build was installed
+[Unit]
+Description=Weekly Spotify Soloist update
+
+[Timer]
+OnCalendar=Mon *-*-* 05:00:00
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target
