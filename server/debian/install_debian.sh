@@ -13,7 +13,7 @@ trap 'rm -rf "$BUILD_DIR"' EXIT
 SNAP_VERSION="0.35.0"
 SNAP_DEB="snapserver_${SNAP_VERSION}-1_arm64_trixie_with-pipewire.deb"
 
-BUILD_DEPS=(build-essential git autoconf automake libtool
+BUILD_DEPS=(curl build-essential git autoconf automake libtool
     libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev
     libplist-dev libsodium-dev uuid-dev libgcrypt-dev xxd libplist-utils
     libavutil-dev libavcodec-dev libavformat-dev libexpat1-dev)
@@ -32,7 +32,7 @@ sudo apt-get update
 if command -v snapserver &>/dev/null; then
     echo "snapserver is already installed, skipping."
 else
-    sudo apt-get install -y curl
+    install_build_deps
     curl -fL -o "$BUILD_DIR/$SNAP_DEB" \
         "https://github.com/snapcast/snapcast/releases/download/v${SNAP_VERSION}/${SNAP_DEB}"
     sudo apt install -y "$BUILD_DIR/$SNAP_DEB"
@@ -91,24 +91,73 @@ sudo install -d -o snapserver -g snapserver /var/cache/librespot
 
 # --- soloist (Spotify Connect, lossless) ---
 # User-level: Soloist plays into this user's PipeWire, whose pipe sink feeds snapserver.
-# Updates are handled by soloist-update.timer, so an existing install is left alone.
-if [ -x ~/.local/bin/soloist ]; then
-    echo "Soloist is already installed, skipping."
-else
-    command -v curl &>/dev/null || sudo apt-get install -y curl
-    mkdir -p ~/.config/pipewire/pipewire.conf.d ~/.config/soloist ~/.config/systemd/user
-    cp "$SCRIPT_DIR/soloist/10-clock-44100.conf" "$SCRIPT_DIR/soloist/20-snapcast-soloist-sink.conf" ~/.config/pipewire/pipewire.conf.d/
-    [ -f ~/.config/soloist/env ] || (umask 077 && echo "SOLOIST_API_KEY=" > ~/.config/soloist/env)
-    install -D -m 755 "$SCRIPT_DIR/soloist/soloist-update.sh" ~/.local/bin/soloist-update.sh
-    cp "$SCRIPT_DIR/soloist/soloist.service" "$SCRIPT_DIR/soloist/soloist-update.service" "$SCRIPT_DIR/soloist/soloist-update.timer" ~/.config/systemd/user/
-    systemctl --user daemon-reload
-    ~/.local/bin/soloist-update.sh
-    sudo loginctl enable-linger "$USER"   # keep user services running without a login session
+# Every step checks its own result, so a partial install is completed on re-run and
+# PipeWire/Soloist are only restarted when something they depend on changed.
 
+# Installs src to dest when missing or different; succeeds only if it installed
+install_if_changed() {
+    if [ -f "$2" ] && cmp -s "$1" "$2"; then
+        return 1
+    fi
+    install -D -m "$3" "$1" "$2"
+    echo "Installed $2"
+}
+
+pipewire_changed=false
+for conf in 10-clock-44100.conf 20-snapcast-soloist-sink.conf; do
+    if install_if_changed "$SCRIPT_DIR/soloist/$conf" ~/.config/pipewire/pipewire.conf.d/$conf 644; then
+        pipewire_changed=true
+    fi
+done
+
+soloist_changed=false
+units_changed=false
+for unit in soloist.service soloist-update.service soloist-update.timer; do
+    if install_if_changed "$SCRIPT_DIR/soloist/$unit" ~/.config/systemd/user/$unit 644; then
+        units_changed=true
+    fi
+done
+if $units_changed; then
+    systemctl --user daemon-reload
+    soloist_changed=true
+fi
+
+install_if_changed "$SCRIPT_DIR/soloist/soloist-update.sh" ~/.local/bin/soloist-update.sh 755 || true
+
+if [ ! -f ~/.config/soloist/env ]; then
+    mkdir -p ~/.config/soloist
+    (umask 077 && echo "SOLOIST_API_KEY=" > ~/.config/soloist/env)
+    echo "Created ~/.config/soloist/env, fill in SOLOIST_API_KEY"
+fi
+
+# Later updates come from soloist-update.timer
+if [ -x ~/.local/bin/soloist ]; then
+    echo "Soloist binary is already installed, skipping download."
+else
+    install_build_deps
+    ~/.local/bin/soloist-update.sh
+    soloist_changed=true
+fi
+
+# Keep user services running without a login session
+if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then
+    sudo loginctl enable-linger "$USER"
+fi
+
+if $pipewire_changed; then
     systemctl --user restart pipewire pipewire-pulse wireplumber
-    systemctl --user enable --now soloist-update.timer
+    soloist_changed=true   # its PipeWire connection went away
+fi
+
+systemctl --user is-enabled --quiet soloist-update.timer || systemctl --user enable --now soloist-update.timer
+if ! systemctl --user is-enabled --quiet soloist.service; then
     systemctl --user enable soloist.service
-    systemctl --user restart soloist.service   # stays inactive until SOLOIST_API_KEY is set in ~/.config/soloist/env
+    soloist_changed=true
+fi
+
+# Stays inactive until SOLOIST_API_KEY is set in ~/.config/soloist/env
+if $soloist_changed; then
+    systemctl --user restart soloist.service
 fi
 
 # --- services ---
