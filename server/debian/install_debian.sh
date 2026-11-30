@@ -87,8 +87,6 @@ command -v jq &>/dev/null || sudo apt-get install -y jq
 command -v nc &>/dev/null || sudo apt-get install -y netcat-openbsd
 chmod +x "$SCRIPT_DIR/switch_source.sh"
 
-sudo install -d -o snapserver -g snapserver /var/cache/librespot
-
 # --- soloist (Spotify Connect, lossless) ---
 # User-level: Soloist plays into this user's PipeWire, whose pipe sink feeds snapserver.
 # Every step checks its own result, so a partial install is completed on re-run and
