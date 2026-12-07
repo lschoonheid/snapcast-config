@@ -102,7 +102,7 @@ install_if_changed() {
 }
 
 pipewire_changed=false
-for conf in 10-clock-44100.conf 20-snapcast-soloist-sink.conf; do
+for conf in 10-clock-48000.conf 20-snapcast-soloist-sink.conf; do
     if install_if_changed "$SCRIPT_DIR/soloist/$conf" ~/.config/pipewire/pipewire.conf.d/$conf 644; then
         pipewire_changed=true
     fi

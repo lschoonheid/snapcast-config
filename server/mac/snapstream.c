@@ -76,7 +76,7 @@ static char watch_device[256] = "BlackHole 2ch";
 /* sox audio format parameters — overridable via CLI */
 static int sox_buffer = 1024;
 static int sox_bits = 32;
-static int sox_rate = 44100;
+static int sox_rate = 48000;
 static int sox_channels = 2;
 static char sox_encoding[64] = "signed-integer";
 

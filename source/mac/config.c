@@ -17,7 +17,7 @@ char watch_device[256] = "BlackHole 2ch";
 // stability. 1024 ~10 ms
 int sox_buffer = 1024;
 int sox_bits = 32;
-int sox_rate = 44100;
+int sox_rate = 48000;
 int sox_channels = 2;
 char sox_encoding[64] = "signed-integer";
 
