@@ -45,6 +45,8 @@ Every stream is 48 kHz, 2-channel PCM: 32-bit for the Mac and Soloist, 16-bit fo
 
 ## Server (Raspberry Pi)
 
+My Pi also runs [tvhub](https://github.com/lschoonheid/tvhub). Its `bootstrap.sh` sets up the whole Pi (this server, the client and tvhub) with one command, see the tvhub README. To install only the snapcast server:
+
 ```bash
 git clone https://github.com/lschoonheid/snapcast-config.git
 cd snapcast-config/server/debian
@@ -53,17 +55,19 @@ cd snapcast-config/server/debian
 
 The script can be run again safely. Each step skips work that is already done. It:
 
-1. Installs `snapserver` 0.35.0 from the upstream release `.deb`.
-2. Builds and installs **nqptp** and **Shairport Sync** (AirPlay 2) from source. The standalone `shairport-sync` service is disabled because snapserver starts its own instance.
-3. Copies `conf/snapserver_low_latency.conf` to `/etc/snapserver.conf` and `conf/shairport-sync.conf` to `/etc/shairport-sync.conf`.
+1. Installs `snapserver` 0.35.0 from the upstream release `.deb` (checksum verified).
+2. Builds and installs **nqptp** (1.2.9) and **Shairport Sync** (5.9, AirPlay 2) from source, pinned to those tags. The standalone `shairport-sync` service is disabled because snapserver starts its own instance.
+3. Copies the current latency profile (default `low_latency`, see [Latency profiles](#latency-profiles)) to `/etc/snapserver.conf` and `conf/shairport-sync.conf` to `/etc/shairport-sync.conf`.
 4. Sets up **Soloist** as user services:
+   - Installs PipeWire if it is missing (Raspberry Pi OS Lite).
    - PipeWire drop-ins in `~/.config/pipewire/pipewire.conf.d/` fix the graph at 48 kHz and add a `snapcast_soloist` sink that writes S32LE PCM to `/tmp/snapfifo-soloist`.
-   - `soloist.service` runs the receiver ("Pipo") against that sink.
+   - `~/.config/pipewire/client.conf.d/10-resample-quality.conf` sets PipeWire's resampler to quality 14 for the 44.1 to 48 kHz conversion. The default (4) rolls off above 17 kHz: -3.7 dB at 18 to 19 kHz, measured on this Pi.
+   - `soloist.service` runs the receiver ("Pipo") against that sink at unity gain (`--initial-volume 100 --volume-normalization off`). Keep the Spotify app's volume at maximum and set the level in snapcast.
    - `soloist-update.timer` fetches a new build every Monday. Soloist builds expire 90 days after they are built.
    - Linger is enabled so the user services run without anyone logged in.
 5. Restarts nqptp and snapserver.
 
-To enable Spotify, put your key in `~/.config/soloist/env` (the file is created with mode `600`):
+To enable Spotify, pass the key to the installer (`SOLOIST_API_KEY=... ./install_debian.sh`), or put it in `~/.config/soloist/env` yourself (the file is created with mode `600`):
 
 ```bash
 SOLOIST_API_KEY=your-key-here
@@ -82,7 +86,7 @@ The service stays inactive until the key is set, so it won't crash-loop.
 | Profile | `buffer` (ms) | Notes |
 | --- | --- | --- |
 | `stable_sync` | 1000 | Snapcast default; most robust |
-| `low_latency` | 100 | Default after install |
+| `low_latency` | 100 | Default on a fresh install; a re-run keeps the current profile (or set `LATENCY_MODE`) |
 | `super_low_latency` | 75 | Occasional dropouts on a Pi |
 | `ultra_low_latency` | 50 | Only holds up on a Pi for a short time |
 
@@ -113,6 +117,8 @@ cd snapcast-config/client
 ```
 
 This installs `snapclient` 0.35.0, copies `conf/snapclient.conf` to `/etc/default/snapclient` and restarts the service. Set `--soundcard` and `alsa:buffer_time` in `SNAPCLIENT_OPTS` for your hardware. `snapclient --list` shows the available devices.
+
+The committed config plays into `music_out`, the loopback device that tvhub creates in `/etc/asound.conf`, so on that Pi install tvhub first (bootstrap.sh does this in the right order).
 
 ## macOS source: SnapcastSourceWatcher
 
@@ -170,4 +176,6 @@ These values are specific to my setup:
 | Shairport ALSA device (`hw:Adapter`) | `server/debian/conf/shairport-sync.conf` |
 | Spotify device name and volume | `server/debian/soloist/soloist.service` |
 | librespot cache path | `server/mac/snapserver.conf` |
-| snapcast version / architecture | `SNAP_VERSION` / `.deb` names in both `install_debian.sh` scripts |
+| snapcast version / architecture | `SNAP_VERSION`, `SNAP_DEB_SHA256` / `.deb` names in both `install_debian.sh` scripts |
+| nqptp / Shairport Sync versions | `NQPTP_VERSION`, `SHAIRPORT_VERSION` in `server/debian/install_debian.sh` |
+| PipeWire resampler quality | `server/debian/soloist/10-resample-quality.conf` |
