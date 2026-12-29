@@ -58,7 +58,7 @@ The script can be run again safely. Each step skips work that is already done. I
 3. Copies `conf/snapserver_low_latency.conf` to `/etc/snapserver.conf` and `conf/shairport-sync.conf` to `/etc/shairport-sync.conf`.
 4. Sets up **Soloist** as user services:
    - PipeWire drop-ins in `~/.config/pipewire/pipewire.conf.d/` fix the graph at 48 kHz and add a `snapcast_soloist` sink that writes S32LE PCM to `/tmp/snapfifo-soloist`.
-   - `soloist.service` runs the receiver ("Pipo Lossless") against that sink.
+   - `soloist.service` runs the receiver ("Pipo") against that sink.
    - `soloist-update.timer` fetches a new build every Monday. Soloist builds expire 90 days after they are built.
    - Linger is enabled so the user services run without anyone logged in.
 5. Restarts nqptp and snapserver.
