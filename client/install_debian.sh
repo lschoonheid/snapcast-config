@@ -22,16 +22,34 @@ else
     sudo apt install -y "$TMP/$SNAP_DEB"
 fi
 
-sudo install -m 644 "$SCRIPT_DIR/conf/snapclient.conf" /etc/default/snapclient
-echo "Copied conf/snapclient.conf to /etc/default/snapclient"
+# Each Pi has its own soundcard: conf/snapclient.<hostname>.conf, else the generic conf/snapclient.conf
+HOST="$(hostname)"
+CONF="$SCRIPT_DIR/conf/snapclient.$HOST.conf"
+[ -f "$CONF" ] || CONF="$SCRIPT_DIR/conf/snapclient.conf"
+echo "Using conf/$(basename "$CONF") for host $HOST"
 
-# The config plays into "music_out", the ALSA loopback device that tvhub sets up
-# (github.com/lschoonheid/tvhub). Without it snapclient can't open its soundcard.
-if grep -q -- "--soundcard music_out" "$SCRIPT_DIR/conf/snapclient.conf" &&
-    ! grep -qs "pcm.music_out" /etc/asound.conf; then
-    echo "WARNING: pcm.music_out is not in /etc/asound.conf. Install tvhub first, or set"
-    echo "         --soundcard in conf/snapclient.conf to a real soundcard (snapclient --list)."
+# Refuse a config whose soundcard doesn't exist on this Pi: snapclient would only crash-loop.
+# "music_out" is the loopback tvhub defines in /etc/asound.conf, so install tvhub first on that Pi.
+card="$(sed -n 's/^SNAPCLIENT_OPTS=.*--soundcard[ =]\([^ "]*\).*/\1/p' "$CONF")"
+if [ -n "$card" ] && [ "$card" != default ] && ! [[ $card =~ ^[0-9]+$ ]]; then
+    if ! snapclient --list 2>/dev/null |
+        awk -v c="$card" '/^[0-9]+: / { sub(/^[0-9]+: /, ""); if ($0 == c) f = 1 } END { exit !f }' &&
+        ! grep -qsF "pcm.$card" /etc/asound.conf ~/.asoundrc; then
+        echo "ERROR: conf/$(basename "$CONF") uses soundcard '$card', which this Pi doesn't have." >&2
+        echo "       Left /etc/default/snapclient unchanged. Available (snapclient --list):" >&2
+        snapclient --list 2>/dev/null | grep -E '^[0-9]+: ' | sed 's/^/         /' >&2
+        echo "       Set one of these in conf/snapclient.$HOST.conf (for music_out: install tvhub first)." >&2
+        exit 1
+    fi
 fi
 
+if [ -f /etc/default/snapclient ] && ! cmp -s "$CONF" /etc/default/snapclient; then
+    sudo cp -p /etc/default/snapclient /etc/default/snapclient.bak
+    echo "Saved the previous /etc/default/snapclient as /etc/default/snapclient.bak"
+fi
+sudo install -m 644 "$CONF" /etc/default/snapclient
+echo "Copied conf/$(basename "$CONF") to /etc/default/snapclient"
+
+sudo systemctl reset-failed snapclient 2>/dev/null || true
 sudo systemctl enable snapclient >/dev/null 2>&1 || true
 sudo systemctl restart snapclient

@@ -116,9 +116,15 @@ cd snapcast-config/client
 ./install_debian.sh
 ```
 
-This installs `snapclient` 0.35.0, copies `conf/snapclient.conf` to `/etc/default/snapclient` and restarts the service. Set `--soundcard` and `alsa:buffer_time` in `SNAPCLIENT_OPTS` for your hardware. `snapclient --list` shows the available devices.
+This installs `snapclient` 0.35.0, copies this Pi's config to `/etc/default/snapclient` and restarts the service. Each Pi has its own soundcard, so the installer picks the config by hostname:
 
-The committed config plays into `music_out`, the loopback device that tvhub creates in `/etc/asound.conf`, so on that Pi install tvhub first (bootstrap.sh does this in the right order).
+| File | Host |
+| --- | --- |
+| `conf/snapclient.raspberrypi.conf` | TV Pi: plays into `music_out`, the loopback that tvhub creates (install tvhub first; bootstrap.sh does) |
+| `conf/snapclient.pikeuken.conf` | Kitchen Pi: 3.5 mm headphone jack |
+| `conf/snapclient.conf` | Any other host: ALSA `default` |
+
+For a new Pi, copy `conf/snapclient.conf` to `conf/snapclient.<hostname>.conf` and set `--soundcard` (and optionally `--player alsa:buffer_time=...`). `snapclient --list` shows the devices. The installer refuses a config whose soundcard the Pi doesn't have, and keeps the previous file as `/etc/default/snapclient.bak`.
 
 ## macOS source: SnapcastSourceWatcher
 
@@ -171,7 +177,7 @@ These values are specific to my setup:
 | Setting | Where |
 | --- | --- |
 | Server hostname `raspberrypi.local` | `source/mac/config.h`, `[http] host` in `server/debian/conf/*.conf` |
-| Client soundcard (`music_out`) and buffer | `client/conf/snapclient.conf` |
+| Client soundcard and buffer, per host | `client/conf/snapclient.<hostname>.conf` |
 | AirPlay name (`PiPlay`) | `devicename=` in `server/debian/conf/*.conf` |
 | Shairport ALSA device (`hw:Adapter`) | `server/debian/conf/shairport-sync.conf` |
 | Spotify device name and volume | `server/debian/soloist/soloist.service` |
