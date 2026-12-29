@@ -134,6 +134,8 @@ cd snapcast-config/source/mac
 
 To use it, set the Mac's sound output to **BlackHole 2ch**. To stop streaming, switch back to your speakers.
 
+When streaming starts, the watcher sets BlackHole to the stream rate (48 kHz by default), so sox reads it without converting. sox only reads the device rate when it starts, so if the rate changes later (Audio MIDI Setup, or an app), the watcher restarts sox. Without that restart the stream reaches the Pi at the wrong pitch and snapcast drops audio to keep up.
+
 | | |
 | --- | --- |
 | Uninstall | `./uninstall.sh` (or `make uninstall`) |

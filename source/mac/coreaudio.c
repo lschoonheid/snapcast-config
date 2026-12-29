@@ -70,6 +70,33 @@ OSStatus set_output_device(AudioDeviceID device_id) {
 }
 
 /*
+ * Returns the nominal sample rate of device_id in Hz, or 0 on failure.
+ */
+Float64 get_device_sample_rate(AudioDeviceID device_id) {
+  AudioObjectPropertyAddress addr = {kAudioDevicePropertyNominalSampleRate,
+                                     kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+  Float64 rate = 0;
+  UInt32 size = sizeof(rate);
+  if (AudioObjectGetPropertyData(device_id, &addr, 0, NULL, &size, &rate) !=
+      noErr)
+    return 0;
+  return rate;
+}
+
+/*
+ * Sets the nominal sample rate of device_id in Hz. Asynchronous: callers
+ * re-read the rate to see whether it took effect.
+ */
+OSStatus set_device_sample_rate(AudioDeviceID device_id, Float64 rate) {
+  AudioObjectPropertyAddress addr = {kAudioDevicePropertyNominalSampleRate,
+                                     kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+  return AudioObjectSetPropertyData(device_id, &addr, 0, NULL, sizeof(rate),
+                                    &rate);
+}
+
+/*
  * Returns 1 if device_id is currently among the system's known audio
  * devices, 0 otherwise. A remembered "previous device" (e.g. Bluetooth
  * headphones) may have been disconnected in the time since we recorded

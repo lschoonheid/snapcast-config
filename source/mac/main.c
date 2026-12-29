@@ -25,6 +25,98 @@
 #include <time.h>
 #include <unistd.h>
 
+/* ── Sample rate handling ────────────────────────────────────────────────── */
+
+/*
+ * sox reads watch_device's sample rate once, when it opens the device. If
+ * the rate changes while sox runs (Audio MIDI Setup, or an app that switches
+ * it), sox keeps converting from the old rate: the stream reaches the Pi at
+ * the wrong pitch (48k read as 44.1k = 8% flat) and snapcast has to drop
+ * audio to keep up. So the device is pinned to sox_rate before sox starts
+ * (no conversion at all), and sox is restarted whenever the rate changes
+ * underneath it.
+ */
+static const AudioObjectPropertyAddress nominal_rate_addr = {
+    kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain};
+
+/* Device whose rate we listen to, and its rate when sox was started */
+static AudioDeviceID rate_device = kAudioObjectUnknown;
+static Float64 stream_rate = 0;
+
+/* Set by rate_listener() (a CoreAudio thread), handled on the run loop */
+static volatile sig_atomic_t rate_changed = 0;
+
+static OSStatus rate_listener(AudioObjectID object, UInt32 num_addresses,
+                              const AudioObjectPropertyAddress *addresses,
+                              void *client_data) {
+  rate_changed = 1;
+  return noErr;
+}
+
+/*
+ * Starts listening to device's sample rate and pins it to sox_rate, so sox
+ * reads it at the stream's own rate and never has to convert.
+ */
+static void prepare_device_rate(AudioDeviceID device) {
+  if (device == kAudioObjectUnknown)
+    return;
+
+  if (device != rate_device) {
+    if (rate_device != kAudioObjectUnknown)
+      AudioObjectRemovePropertyListener(rate_device, &nominal_rate_addr,
+                                        rate_listener, NULL);
+    if (AudioObjectAddPropertyListener(device, &nominal_rate_addr,
+                                       rate_listener, NULL) == noErr)
+      rate_device = device;
+  }
+
+  Float64 target = (Float64)sox_rate;
+  Float64 before = get_device_sample_rate(device);
+  if (before == target)
+    return;
+
+  if (set_device_sample_rate(device, target) == noErr) {
+    /* Applied asynchronously: wait up to ~200 ms for it to take effect */
+    for (int i = 0; i < 20 && get_device_sample_rate(device) != target; i++)
+      usleep(10000);
+  }
+
+  Float64 after = get_device_sample_rate(device);
+  if (after == target)
+    printf("%s %s sample rate set to %.0f Hz (was %.0f Hz)\n", PFX_LOC,
+           watch_device, target, before);
+  else
+    printf("%s Could not set %s to %.0f Hz; sox will convert from %.0f Hz\n",
+           PFX_WARN, watch_device, target, after);
+  fflush(stdout);
+}
+
+/*
+ * Called every 0.1 seconds by a CFRunLoopTimer. Restarts sox if the watched
+ * device's rate changed since sox opened it, so sox picks up the new rate.
+ * Does not re-pin: a rate the user chose deliberately is respected, and sox
+ * then converts from it correctly.
+ */
+static void check_rate_change(CFRunLoopTimerRef timer, void *info) {
+  if (!rate_changed)
+    return;
+  rate_changed = 0;
+  if (!streaming || rate_device == kAudioObjectUnknown)
+    return;
+
+  Float64 rate = get_device_sample_rate(rate_device);
+  if (rate == 0 || rate == stream_rate)
+    return; /* our own pin, or nothing actually changed */
+
+  printf("%s %s sample rate changed %.0f -> %.0f Hz -- restarting stream\n",
+         PFX_WARN, watch_device, stream_rate, rate);
+  fflush(stdout);
+  stop_stream();
+  stream_rate = rate;
+  start_stream();
+}
+
 /* ── Device change handling ──────────────────────────────────────────────── */
 
 /*
@@ -48,6 +140,11 @@ static void on_device_change(void) {
      * the fallback threshold doesn't fire immediately off stale state. */
     failing_since = 0;
     fallback_triggered = 0;
+    /* Pin the device to the stream rate before sox opens it */
+    AudioDeviceID device = get_output_device_id();
+    prepare_device_rate(device);
+    if (sox_pid <= 0)
+      stream_rate = get_device_sample_rate(device);
     start_stream();
   } else {
     printf("%s Output -> %s%s%s\n", PFX_LOC, CLR_YELLOW, name, CLR_RESET);
@@ -181,6 +278,14 @@ int main(int argc, char **argv) {
       NULL, CFAbsoluteTimeGetCurrent() + 0.1, 0.1, 0, 0, check_restart, NULL);
   CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopDefaultMode);
   CFRelease(timer);
+
+  /* Same cadence for sample rate changes on the watched device, handled on
+   * the run loop like check_restart (the listener itself only sets a flag). */
+  CFRunLoopTimerRef rate_timer = CFRunLoopTimerCreate(
+      NULL, CFAbsoluteTimeGetCurrent() + 0.1, 0.1, 0, 0, check_rate_change,
+      NULL);
+  CFRunLoopAddTimer(CFRunLoopGetCurrent(), rate_timer, kCFRunLoopDefaultMode);
+  CFRelease(rate_timer);
 
   /* Run the event loop forever — CoreAudio delivers events through this */
   CFRunLoopRun();

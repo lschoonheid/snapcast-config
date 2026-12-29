@@ -36,4 +36,11 @@ int is_device_available(AudioDeviceID device_id);
  * Returns kAudioObjectUnknown if none is found. */
 AudioDeviceID find_builtin_output_device(void);
 
+/* Returns the nominal sample rate of device_id in Hz, or 0 on failure. */
+Float64 get_device_sample_rate(AudioDeviceID device_id);
+
+/* Sets the nominal sample rate of device_id in Hz. CoreAudio applies the
+ * change asynchronously, so re-read it with get_device_sample_rate(). */
+OSStatus set_device_sample_rate(AudioDeviceID device_id, Float64 rate);
+
 #endif /* COREAUDIO_H */
